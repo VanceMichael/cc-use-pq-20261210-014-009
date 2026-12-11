@@ -17,3 +17,26 @@
 `issue` 仅签发已完成的试贴凭据。`verify` 独立打开并复算。用 `area` 查验这些部件的原始覆盖，用 `surface` 查看试贴成品的实际最上层，用 `pick` 查位置下的部件。用 `compare` 或 `review-change` 对比新旧版。每版的实际来件与试贴都独立保留。
 
 独立复检时，记录核查的人、对应的试贴动作及层原件。用 `reinspect` 整理每件的独立复检结果。`send-show` 只放行已独立复检的展示材料，`receive-show` 可以按接收点打开交接件并核对结果。摘要校验用于发现来件变化。
+
+## 中途交接与跨班次重开
+
+试贴活动可能中途停办，下一班接手时材料目录已补过数次。`pack-handoff` 把一班已核对的动作、部件状态、独立复检单和当时的材料目录写成可交接的 `KHD1` 进度件（班次动作哈希链 + 整体摘要）；`handoff` 在无旧进程内存的新进程中只读核对该进度；`resume` 对照新到目录登记撤下/替代/补到事件，从最后可核对状态继续本班动作并写出下一版进度。
+
+```
+pack-handoff BOARD ARRIVALS PARTICIPANT ACTIONS HANDOFF_OUT [NOTES]
+handoff HANDOFF
+resume HANDOFF ARRIVALS PARTICIPANT ACTIONS [HANDOFF_OUT] [NOTES]
+partial-credential BOARD ARRIVALS PARTICIPANT ACTIONS NOTES OUT
+handoff-explain UNINTERRUPTED_RECEIPT HANDOFF
+```
+
+语义约定：
+
+- 动作文件支持完整 JSON 数组与逐行 JSONL。末尾若有一条只写了一半的记录，丢弃该条并停在最后一条可核对动作，`truncation` 与 `impact` 会指出未完成部件、待办（安装/复检）及依赖它的上层部件；非末尾记录损坏仍然报错。
+- 暂停期间被撤下的原件记入材料变动；其对应的早期动作标记为 `withdrawn-material`，保留在审计链中但不参与之后的状态与复核，相关旧复检单一并失效。之后收到的同版替代原件按新指纹重建该层进度（重新安装并复检）。
+- 指纹与依赖均未变化的同版部件，其已获独立复检的结论跨班次保留（`preserved`），不会因其他层换料而被全量清空。
+- `resume`/`pack-handoff` 的返回含 `plan`、`outcome`、`inspection`、`clearances`、`changes`、`superseded`、`truncations`、`impact`、`rework`、`reads` 与链摘要；`handoff-explain` 用同一份最终原件的不中断凭据对照重开进度，逐条列出材料变动、作废动作、保留复检、失效复检、半写中断与最终收敛结论。
+- 已完成但尚未整版完工的部件，可用 `partial-credential` 出具 `KPC1` 部分展示凭据（内嵌该班次动作、复检单与原件，只覆盖已独立复检通过的部件），再用原有 `send-show` 打包、`receive-show` 在任意新进程按接收点重开；`send-show`/`receive-show` 同时识别 `KRC1` 完整凭据与 `KPC1` 部分凭据。
+- 累计上万条动作时，早期已确认且依赖未变的动作只存在于交接件的哈希链与记录中，重开不再读取旧班次的整批原件；`resume` 只读取本次显式给出的当前到件目录与本班动作，并仍执行完整复算与字节/数量范围限制（动作批次 16 MiB、交接件 32 MiB、到件总量沿用 `MAX_SOURCE_BYTES`）。
+
+`npm run acceptance-handoff` 用相同的最终原件分别办理一次不中断试贴和一次跨三班、含换底材与半写尾条的重开试贴，并在全新 CLI 子进程中重开一班已完成部分的展示凭据、输出差异解释与收敛结论。`tests/handoff.test.ts` 另含一万条记录跨十个班次、删除旧批次原件后由新进程 `resume` 的规模与读取范围核验。命令别名：`save-handoff`/`checkpoint` 等同 `pack-handoff`，`open-handoff`/`handoff-view`/`progress` 等同 `handoff`，`continue`/`reopen-handoff` 等同 `resume`，`handoff-credential` 等同 `partial-credential`，`reopen-diff` 等同 `handoff-explain`。

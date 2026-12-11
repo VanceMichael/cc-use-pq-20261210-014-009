@@ -4,7 +4,7 @@ import { acceptDeliveries, LAYERS, MAX_DELIVERIES, MAX_SOURCE_BYTES, type Envelo
 import { verifyTryout, type Tryout } from '../desk/trials.js';
 
 const MAGIC = Buffer.from('KRC1');
-const HASH = 32;
+export const CREDENTIAL_HASH = 32;
 const MAX_METADATA = 180 * 1024;
 const MAX_RECEIPT = MAX_SOURCE_BYTES + MAX_METADATA + MAX_DELIVERIES * 80 + 128;
 
@@ -50,9 +50,9 @@ function digest(buffer: Buffer) {
   return createHash('sha256').update(buffer).digest();
 }
 
-function encodeDocument(value: unknown) {
+export function encodeDocument(value: unknown, maxMetadata = MAX_METADATA) {
   const raw = Buffer.from(JSON.stringify(value));
-  if (raw.length > MAX_METADATA) {
+  if (raw.length > maxMetadata) {
     throw new RangeError('展台核验说明超出归档范围');
   }
   return raw;
@@ -74,23 +74,22 @@ function compareInputs(a: Envelope, b: Envelope) {
     || a.claimedEdition-b.claimedEdition || Buffer.compare(a.raw,b.raw);
 }
 
-export function review(board: Board, inputs: Envelope[], participant: string, actions: Tryout[]) {
-  const canonical = readBoard(board);
-  const intake = acceptDeliveries(inputs, canonical.edition);
-  const plan = assemblyPlan(intake,canonical);
-  return {board:canonical, intake, plan, outcome:verifyTryout(plan,participant,actions)};
-}
-
-export function issueReceipt(board: Board, inputs: Envelope[], participant: string, actions: Tryout[]) {
-  const verdict = review(board,inputs,participant,actions);
-  if (!verdict.outcome.confirmed) {
-    throw new RangeError('未通过试贴与逐件复检，不能签发完整凭据');
-  }
-  const meta = encodeDocument({board:verdict.board,participant,actions:verdict.outcome.accepted,
-    determination:verdict.outcome.fingerprint});
+/**
+ * 把核验说明与来件原件封装成带整体摘要的凭据帧：
+ * MAGIC | u32 元数据长度 | 元数据 JSON | u16 来件数 | 逐条登记的来件 | sha256(正文)
+ */
+export function sealCredential(
+  document: unknown,
+  inputs: Envelope[],
+  magic: Buffer,
+  limits: {maxMetadata?: number; maxBytes?: number} = {},
+): Buffer {
+  const maxMetadata = limits.maxMetadata ?? MAX_METADATA;
+  const maxBytes = limits.maxBytes ?? MAX_RECEIPT;
+  const meta = encodeDocument(document, maxMetadata);
   const parts = [...inputs].sort(compareInputs).map(bookedEnvelope);
-  const body = Buffer.concat([MAGIC,numberBuffer(meta.length,4),meta,numberBuffer(parts.length,2),...parts]);
-  if (body.length + HASH > MAX_RECEIPT) {
+  const body = Buffer.concat([magic,numberBuffer(meta.length,4),meta,numberBuffer(parts.length,2),...parts]);
+  if (body.length + CREDENTIAL_HASH > maxBytes) {
     throw new RangeError('凭据过大');
   }
   return Buffer.concat([body,digest(body)]);
@@ -112,7 +111,7 @@ function readInputs(r: Reader) {
       throw new RangeError('包内层来自不支持的版式或超过范围');
     }
     remaining -= size;
-    const signature = r.take(HASH);
+    const signature = r.take(CREDENTIAL_HASH);
     const label = new TextDecoder('utf-8',{fatal:true}).decode(r.take(labelSize));
     const raw = Buffer.from(r.take(size));
     if (!digest(raw).equals(signature)) {
@@ -127,28 +126,57 @@ function readInputs(r: Reader) {
   return result;
 }
 
-export function reopenReceipt(file: Buffer) {
-  if (file.length < MAGIC.length+HASH || file.length > MAX_RECEIPT) {
+/** 校验凭据整体摘要并拆出元数据与来件，不做业务复算。 */
+export function openCredentialFrame(
+  file: Buffer,
+  magic: Buffer,
+  limits: {maxMetadata?: number; maxBytes?: number} = {},
+): {document: any; sources: Envelope[]; fingerprint: string} {
+  const maxMetadata = limits.maxMetadata ?? MAX_METADATA;
+  const maxBytes = limits.maxBytes ?? MAX_RECEIPT;
+  if (file.length < magic.length+CREDENTIAL_HASH || file.length > maxBytes) {
     throw new RangeError('凭据字节数超出允许范围');
   }
-  const content = file.subarray(0,-HASH);
-  if (!digest(content).equals(file.subarray(-HASH))) {
+  const content = file.subarray(0,-CREDENTIAL_HASH);
+  if (!digest(content).equals(file.subarray(-CREDENTIAL_HASH))) {
     throw new RangeError('凭据整体摘要不匹配');
   }
   const r = new Reader(content);
-  if (!r.take(MAGIC.length).equals(MAGIC)) {
+  if (!r.take(magic.length).equals(magic)) {
     throw new RangeError('凭据类型不受支持');
   }
   const size = r.word();
-  if (size > MAX_METADATA) {
+  if (size > maxMetadata) {
     throw new RangeError('包内核验说明超出限制');
   }
   const document = decodeDocument(r.take(size));
   const sources = readInputs(r);
   r.end();
+  return {document, sources, fingerprint:digest(file).toString('hex')};
+}
+
+export function review(board: Board, inputs: Envelope[], participant: string, actions: Tryout[]) {
+  const canonical = readBoard(board);
+  const intake = acceptDeliveries(inputs, canonical.edition);
+  const plan = assemblyPlan(intake,canonical);
+  return {board:canonical, intake, plan, outcome:verifyTryout(plan,participant,actions)};
+}
+
+export function issueReceipt(board: Board, inputs: Envelope[], participant: string, actions: Tryout[]) {
+  const verdict = review(board,inputs,participant,actions);
+  if (!verdict.outcome.confirmed) {
+    throw new RangeError('未通过试贴与逐件复检，不能签发完整凭据');
+  }
+  const document = {board:verdict.board,participant,actions:verdict.outcome.accepted,
+    determination:verdict.outcome.fingerprint};
+  return sealCredential(document, inputs, MAGIC);
+}
+
+export function reopenReceipt(file: Buffer) {
+  const {document,sources,fingerprint} = openCredentialFrame(file,MAGIC);
   const verdict = review(document.board,sources,document.participant,document.actions);
   if (!verdict.outcome.confirmed || verdict.outcome.fingerprint !== document.determination) {
     throw new RangeError('复算结论与签发记录不一致');
   }
-  return {...verdict, participant:document.participant, receipt:digest(file).toString('hex')};
+  return {...verdict, participant:document.participant, receipt:fingerprint};
 }

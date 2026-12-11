@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {review,issueReceipt,reopenReceipt} from '../src/archive/kit-receipt.js';
 import {attendance,sceneOf} from '../src/desk/inspection.js';
 import {board,damaged,logFor,materials} from '../tests/material.js';
+import {runHandoffAcceptance} from './handoff-acceptance.js';
 
 const inputs=materials();
 const log=logFor(inputs);
@@ -19,3 +20,5 @@ assert.equal(accepted.outcome.fingerprint,good.outcome.fingerprint);
 assert.deepEqual(sceneOf(accepted.plan,{x:18,y:9,width:3,height:2}).map(x=>x.id),[2,11,21]);
 console.log(JSON.stringify({assembled:good.plan.placements.length,problems:held.plan.rejected.length,
   receipt:accepted.receipt,reviewed:accepted.outcome.accepted.length}));
+
+await runHandoffAcceptance();

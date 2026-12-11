@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { reopenReceipt } from './kit-receipt.js';
+import { openPartialCredential, PARTIAL_MAGIC } from './partial-credential.js';
 import { resolveInspections, type InspectionNote } from '../desk/reinspection.js';
 
 const MAGIC=Buffer.from('KDX1');
@@ -26,6 +27,12 @@ function validateStation(station:string) {
 }
 
 function inspect(item:ShowItem) {
+  const magic = item.receipt.subarray(0, PARTIAL_MAGIC.length).toString('ascii');
+  if (magic === PARTIAL_MAGIC.toString('ascii')) {
+    const opened = openPartialCredential(item.receipt, item.notes);
+    return {station:validateStation(item.station), edition:opened.edition, receipt:opened.receipt,
+      view:opened.view};
+  }
   const opened=reopenReceipt(item.receipt);
   const view=resolveInspections(opened.intake,opened.plan,opened.outcome,item.notes);
   return {station:validateStation(item.station),edition:opened.plan.edition,receipt:opened.receipt,view};

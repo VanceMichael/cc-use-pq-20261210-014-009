@@ -18,6 +18,7 @@ interface Arrival {
   claimedLayer: Layer;
   claimedEdition: number;
   fingerprint: string;
+  bytes: number;
 }
 
 interface Admitted extends Arrival {
@@ -47,7 +48,8 @@ function inspectEnvelope(envelope: Envelope): Arrival {
       || !Buffer.isBuffer(raw)) {
     throw new RangeError('到件凭条不完整');
   }
-  return {serial, claimedLayer, claimedEdition, fingerprint: createHash('sha256').update(raw).digest('hex')};
+  return {serial, claimedLayer, claimedEdition, fingerprint: createHash('sha256').update(raw).digest('hex'),
+    bytes: raw.length};
 }
 
 const bySerial = (a: Arrival, b: Arrival) => a.serial.localeCompare(b.serial, 'en')
@@ -56,8 +58,8 @@ const bySerial = (a: Arrival, b: Arrival) => a.serial.localeCompare(b.serial, 'e
 
 function conflict(issues: IntakeIssue[], list: Arrival[], code: Problem, description: string) {
   for (const row of list) {
-    const {serial, claimedLayer, claimedEdition, fingerprint} = row;
-    issues.push({serial, claimedLayer, claimedEdition, fingerprint, code, description});
+    const {serial, claimedLayer, claimedEdition, fingerprint, bytes} = row;
+    issues.push({serial, claimedLayer, claimedEdition, fingerprint, bytes, code, description});
   }
 }
 
